@@ -191,12 +191,32 @@ class Installer
         catch { return null; }
     }
 
+    // Setup run from <project>\releases\ of a project folder that still holds
+    // settings from an older in-place install: offer that folder too.
+    string ProjectFolderWithLegacyData()
+    {
+        try
+        {
+            string exeDir = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
+            if (!string.Equals(Path.GetFileName(exeDir), "releases", StringComparison.OrdinalIgnoreCase)) return null;
+            string project = Path.GetDirectoryName(exeDir);
+            if (File.Exists(Path.Combine(project, "TNCWatcher-Config.json")) ||
+                File.Exists(Path.Combine(project, "service", "nas-credential.bin")))
+                return project;
+        }
+        catch { }
+        return null;
+    }
+
     public List<string> ImportSources()
     {
         List<string> l = new List<string>();
         string legacy = LegacyServiceDir();
         if (legacy != null) l.Add(legacy);
-        foreach (string d in Opt.ImportDirs)
+        List<string> wanted = new List<string>(Opt.ImportDirs);
+        string project = ProjectFolderWithLegacyData();
+        if (project != null) wanted.Add(project);
+        foreach (string d in wanted)
         {
             bool dup = false;
             foreach (string e in l) if (string.Equals(e.TrimEnd('\\'), d.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase)) dup = true;
@@ -433,8 +453,10 @@ class Installer
             if (!File.Exists(mainDst)) { File.Copy(mainLog, mainDst); Log("  current log imported"); }
             else CopyUnique(mainLog, legacyLogs);
         }
+        // Rotated copies (.log.old) and sync-tool conflict copies of either log.
         List<string> extra = new List<string>();
-        extra.AddRange(Glob(src, "TNCcmd-Watcher.log.old"));
+        foreach (string f in Glob(src, "TNCcmd-Watcher*.log*"))
+            if (!string.Equals(Path.GetFileName(f), "TNCcmd-Watcher.log", StringComparison.OrdinalIgnoreCase)) extra.Add(f);
         extra.AddRange(Glob(Path.Combine(src, "service"), "service-console*.log"));
         foreach (string f in extra) CopyUnique(f, legacyLogs);
         if (extra.Count > 0) Log("  " + extra.Count + " older log file(s) -> " + legacyLogs);
