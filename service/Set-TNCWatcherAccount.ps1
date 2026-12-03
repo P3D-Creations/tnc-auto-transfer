@@ -2,10 +2,10 @@
 ================================================================================
   Sets the account the TNCWatcher service runs as, then restarts the service.
 
-  The service account must have access to the NAS watch folder
-  (\\P3D_NAS\...). LocalSystem authenticates to the network as the COMPUTER
-  account, which most NAS boxes reject - so the service normally needs to run
-  as your own user account.
+  Only needed if you do NOT store a NAS credential (tray Settings or
+  Set-NASCredential.cmd). The service account must then have access to the
+  watch folder share itself. LocalSystem authenticates to the network as the
+  COMPUTER account, which most NAS boxes reject.
 
   Re-run this any time your Windows password changes, or the service will
   fail to start.

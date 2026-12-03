@@ -3,9 +3,10 @@
 # the NC file in. Network stubbed.
 $ErrorActionPreference = 'Stop'
 $SD = $PSScriptRoot
-$src = Get-Content 'N:\Electronics and Software Projects\tnc-auto-transfer\TNCcmd-FolderWatcher.ps1' -Raw
+$src = Get-Content (Join-Path (Split-Path -Parent $SD) 'TNCcmd-FolderWatcher.ps1') -Raw
 $src = $src.Substring(0, $src.IndexOf('# MAIN SCRIPT'))
 $src = $src -replace '(?m)^\$WatchFolder\s*=\s*".*"', ('$WatchFolder = "' + (Join-Path $SD 'watch2') + '"')
+$src = $src -replace '(?m)^\$MachineIP\s*=\s*".*"', '$MachineIP = "127.0.0.1"'
 $src = $src -replace '(?m)^\$LogFile\s*=\s*".*"', '$LogFile = "$env:TEMP\settle.log"'
 $src = $src -replace '(?m)^\$EnableLogging\s*=\s*\$true', '$EnableLogging = $false'
 $src = $src -replace 'TNCWatcher-Config.json', 'TNCWatcher-Config.HARNESS-IGNORED.json'
@@ -13,7 +14,7 @@ $src = $src -replace '(?m)^\$NcSettleDelaySeconds\s*=\s*\d+', '$NcSettleDelaySec
 $src = $src -replace '(?m)^\$NcStableSeconds\s*=\s*\d+', '$NcStableSeconds = 2'
 $src = $src -replace '(?m)^\$NcSettleDelaySeconds\s*=\s*15', '$NcSettleDelaySeconds = 3'   # keep the test quick
 Invoke-Expression $src
-$StlPrepExe = "N:/Electronics and Software Projects/tnc-auto-transfer/TNCWatcher-StlPrep.exe"
+$StlPrepExe = (Join-Path (Split-Path -Parent $SD) 'build\TNCWatcher-StlPrep.exe')
 
 function Send-FileToMachine {
     param([string]$SourceFile,[string]$DestinationPath,[int]$Attempt=1)
@@ -34,7 +35,7 @@ Remove-Item $w -Recurse -Force -ErrorAction SilentlyContinue
 $parent = Join-Path $w 'Archer\Prop Hub'
 $sub    = Join-Path $parent 'Prop Hub OP1'
 New-Item -ItemType Directory -Path $sub -Force | Out-Null
-$bundle = 'N:\Electronics and Software Projects\tnc-auto-transfer\Reference Docs\STL Export\STL Export Test'
+$bundle = (Join-Path (Split-Path -Parent $SD) 'Reference Docs\STL Export\STL Export Test')
 Copy-Item (Join-Path $bundle 'STOCK.stl')   $sub -Force
 Copy-Item (Join-Path $bundle 'PART.stl')    $sub -Force
 Copy-Item (Join-Path $bundle 'FIXTURE.stl') $sub -Force

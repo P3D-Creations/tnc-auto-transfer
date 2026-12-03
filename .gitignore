@@ -11,9 +11,6 @@
 !TNCWatcher-Console.cmd
 !service/
 service/*
-!service/Install-TNCWatcher-Service.ps1
-!service/Install-TNCWatcher-Service.cmd
-!service/Uninstall-TNCWatcher-Service.cmd
 !service/Set-TNCWatcherAccount.ps1
 !service/Set-TNCWatcherAccount.cmd
 !service/Set-NASCredential.ps1
@@ -33,6 +30,20 @@ service/*
 !service/stl-quality.py
 !service/stl-watertight.py
 !service/stl-quality-gate.py
+
+# Installer sources (build\ and releases\ outputs stay out of git; releases\
+# reaches other PCs through the synced project folder or a local build)
+!VERSION
+!installer/
+installer/*
+!installer/TNCWatcher-Setup.cs
+!installer/setup.manifest
+!installer/Build-Installer.ps1
+!installer/Build-Installer.cmd
+!installer/third-party/
+installer/third-party/*
+!installer/third-party/nssm.exe
+!installer/third-party/NSSM-NOTICE.txt
 
 # Critical technical documentation
 !docs/

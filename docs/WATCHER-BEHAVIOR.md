@@ -60,8 +60,34 @@ Defense layers:
   holds `Backups\`. Merge-mode send via tray controls; remote backup is taken
   before merge.
 
-## Service
+## Service and install layout
 
+- Installed by `TNCWatcher-Setup.exe` (built by `installer\Build-Installer`):
+  program files in `%ProgramFiles%\TNCWatcher` (flat: script, EXEs, nssm.exe,
+  helper scripts, `version.json`), per-PC data in `%ProgramData%\TNCWatcher`
+  (`TNCWatcher-Config.json`, `nas-credential.bin`, `logs\`). `version.json`
+  next to a script is what switches it to the installed layout; without it
+  (run from the project folder) data stays next to the script, which is what
+  the test harnesses rely on. `TNCWATCHER_DATA` overrides the data folder.
+- Nothing installed refers back to the project folder. Moving the project
+  out from under a service that ran straight from it is exactly what broke
+  the 2026-12 folder move: the script vanished, PowerShell exited at once,
+  and NSSM's throttle left the service **Paused** for two days.
+- Factory defaults carry no site data (blank `MachineIP` / `WatchFolder`).
+  Unconfigured, the watcher logs NOT CONFIGURED and polls the config file,
+  exiting 0 when it changes so NSSM restarts it — it does NOT exit right
+  away, which would trip the throttle into Paused.
+- The tray stages settings/credential in `%TEMP%\TNCWatcher` and runs
+  `Apply-TrayConfig.ps1 -StagedConfig ... -StagedCredential ... [-NoRestart]`
+  elevated; users can read but not write the data folder. Saving merges into
+  the existing JSON so keys the dialog doesn't show survive.
+- Updates: tray reads `<UpdateSource>\releases\latest.json` (version, file,
+  sha256), copies the setup to `%TEMP%\TNCWatcher-Update`, verifies SHA-256,
+  runs it with `/update`, and exits; setup restarts the tray via explorer.exe
+  so it is not elevated. Only a higher `VERSION` counts as an update.
+- Upgrading re-points an existing service in place (ChangeServiceConfig) so a
+  custom service account and password survive; paths go into NSSM's registry
+  `Parameters` directly, never through a command line.
 - NSSM wrapper, LocalSystem, delayed auto-start, AppExit restart, 3h restart
   task (`TNCWatcher-3h-Restart.xml`, must stay UTF-16).
 - Config changes require a service restart (config is read at startup; the

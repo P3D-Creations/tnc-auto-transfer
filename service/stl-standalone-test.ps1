@@ -5,16 +5,17 @@
 # next post does not stall at all. Network stubbed.
 $ErrorActionPreference = 'Stop'
 $SD = $PSScriptRoot
-$src = Get-Content 'N:\Electronics and Software Projects\tnc-auto-transfer\TNCcmd-FolderWatcher.ps1' -Raw
+$src = Get-Content (Join-Path (Split-Path -Parent $SD) 'TNCcmd-FolderWatcher.ps1') -Raw
 $src = $src.Substring(0, $src.IndexOf('# MAIN SCRIPT'))
 $src = $src -replace '(?m)^\$WatchFolder\s*=\s*".*"', ('$WatchFolder = "' + (Join-Path $SD 'watch4') + '"')
+$src = $src -replace '(?m)^\$MachineIP\s*=\s*".*"', '$MachineIP = "127.0.0.1"'
 $src = $src -replace '(?m)^\$LogFile\s*=\s*".*"', '$LogFile = "$env:TEMP\standalone.log"'
 $src = $src -replace '(?m)^\$EnableLogging\s*=\s*\$true', '$EnableLogging = $false'
 $src = $src -replace 'TNCWatcher-Config.json', 'TNCWatcher-Config.HARNESS-IGNORED.json'
 $src = $src -replace '(?m)^\$NcSettleDelaySeconds\s*=\s*\d+', '$NcSettleDelaySeconds = 3'
 $src = $src -replace '(?m)^\$NcStableSeconds\s*=\s*\d+', '$NcStableSeconds = 2'
 Invoke-Expression $src
-$StlPrepExe = "N:/Electronics and Software Projects/tnc-auto-transfer/TNCWatcher-StlPrep.exe"
+$StlPrepExe = (Join-Path (Split-Path -Parent $SD) 'build\TNCWatcher-StlPrep.exe')
 
 function Send-FileToMachine {
     param([string]$SourceFile,[string]$DestinationPath,[int]$Attempt=1)

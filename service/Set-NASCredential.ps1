@@ -4,8 +4,9 @@
 
   Prompts for the NAS username/password (the account defined ON THE NAS with
   access to the watch folder share), encrypts it with Windows DPAPI bound to
-  THIS machine, and saves it to service\nas-credential.bin readable only by
-  SYSTEM and Administrators. The watcher script decrypts it at startup and
+  THIS machine, and saves it to nas-credential.bin in the data folder
+  (%ProgramData%\TNCWatcher on an installed copy) readable only by SYSTEM and
+  Administrators. The watcher script decrypts it at startup and
   authenticates to the share itself - so the service can run as LocalSystem
   and nothing breaks when Windows passwords change.
 
@@ -18,9 +19,14 @@
 
 $ServiceName     = "TNCWatcher"
 $Nssm            = Join-Path $PSScriptRoot "nssm.exe"
-$CredFile        = Join-Path $PSScriptRoot "nas-credential.bin"
-$ProjectDir      = Split-Path -Parent $PSScriptRoot
 $RestartTaskName = "TNCWatcher-3h-Restart"
+# Installed (version.json beside this script): data in ProgramData, scripts
+# flat in the program folder. Project folder (development): script in service\.
+$IsInstalled     = Test-Path (Join-Path $PSScriptRoot "version.json")
+$DataDir         = if ($IsInstalled) { Join-Path $env:ProgramData "TNCWatcher" } else { Split-Path -Parent $PSScriptRoot }
+$CredFile        = if ($IsInstalled) { Join-Path $DataDir "nas-credential.bin" } else { Join-Path $PSScriptRoot "nas-credential.bin" }
+$logFile         = if ($IsInstalled) { Join-Path $DataDir "logs\TNCcmd-Watcher.log" } else { Join-Path $DataDir "TNCcmd-Watcher.log" }
+if (-not (Test-Path $DataDir)) { New-Item -ItemType Directory -Path $DataDir -Force | Out-Null }
 
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 if (-not $isAdmin) {
@@ -66,8 +72,8 @@ if ($cred) {
     # Lock the file down: only SYSTEM and Administrators can read it
     $acl = New-Object System.Security.AccessControl.FileSecurity
     $acl.SetAccessRuleProtection($true, $false)   # disable inheritance, drop inherited rules
-    $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule("NT AUTHORITY\SYSTEM", "FullControl", "Allow")))
-    $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule("BUILTIN\Administrators", "FullControl", "Allow")))
+    $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule((New-Object System.Security.Principal.SecurityIdentifier "S-1-5-18"), "FullControl", "Allow")))
+    $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule((New-Object System.Security.Principal.SecurityIdentifier "S-1-5-32-544"), "FullControl", "Allow")))
     Set-Acl -Path $CredFile -AclObject $acl
 
     Write-Host "Credential saved (encrypted) to: $CredFile" -ForegroundColor Green
@@ -106,7 +112,6 @@ if ($svc -and $svc.Status -eq "Running") {
     Write-Host "Service status: $($svc.Status)" -ForegroundColor Yellow
 }
 
-$logFile = Join-Path $ProjectDir "TNCcmd-Watcher.log"
 if (Test-Path $logFile) {
     Write-Host ""
     Write-Host "--- Last 12 log lines -----------------------------------------" -ForegroundColor Cyan

@@ -59,15 +59,37 @@ remember the runtime json may need updating on deploy.
 
 ## NAS auth under LocalSystem
 
-- Credential stored DPAPI-LocalMachine in `service\nas-credential.bin`
-  (SYSTEM+Admins ACL). Set with `Set-NASCredential`.
+- Credential stored DPAPI-LocalMachine in `%ProgramData%\TNCWatcher\nas-credential.bin`
+  (installed; `service\nas-credential.bin` when run from the project folder),
+  SYSTEM+Admins ACL set by well-known SID so it works on non-English Windows.
+  Set with tray Settings or `Set-NASCredential`. Machine-bound: it cannot be
+  carried to another PC.
 - Map the share with `net.exe use` — `New-SmbMapping` fails under LocalSystem
   ("logon session does not exist").
 - `New-Item -Force` can "succeed" while `Test-Path` stays false on a flaky
   mapping: always verify-after-create or you get a spam loop.
 
+## Project folder is synced by Syncthing
+
+`N:\Electronics and Software Projects` is a Syncthing folder shared with many
+devices. Its ignore rules (`stignore.md`) skip `.git`, `*.log`,
+`*.sync-conflict-*`, `.DS_Store` and `dist` — but not `build` or `releases`.
+
+- A folder **move** is a delete + create to Syncthing. Ignored items are not
+  part of it, so moving the project left `.git` and all logs behind in the
+  old folder (2026-12), and a peer's stale copies of two docs landed in the
+  new one. After any move: copy `.git` by hand, `git status`, restore.
+- Anything in the project folder reaches every peer. Machine-specific files
+  (config, the DPAPI credential) belong in `%ProgramData%\TNCWatcher`, not
+  in the project.
+- `releases\` IS synced, which is how other PCs see new builds.
+- Harness regexes like `'^\$LogFile\s*=\s*".*"'` are greedy: never put a
+  double-quoted word in a comment on those script lines.
+
 ## Build
 
+- Installer: `installer\Build-Installer.cmd` -> `releases\`. Version comes
+  from `VERSION`; bump it to publish (equal versions are not updates).
 - In-box compiler only: `%SystemRoot%\Microsoft.NET\Framework64\v4.0.30319\csc.exe`
   — **C# 5 syntax** (no interpolation, no inline `out var`, no null-coalescing
   assignment).

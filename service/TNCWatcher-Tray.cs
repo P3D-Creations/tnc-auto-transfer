@@ -21,17 +21,28 @@
 //
 // LEFT-CLICK the icon (or right-click -> Settings...) to open the Settings
 // dialog: watch folder, machine IP, destination, filter, retry/timeout
-// settings, and the NAS credential. Settings are written to
-// TNCWatcher-Config.json (read by the watcher script at startup); the NAS
-// credential is DPAPI-encrypted. "Save & Restart Service" launches the
-// elevated helper service\Apply-TrayConfig.ps1 (UAC prompt) which installs
-// the credential, repairs the 3-hour restart task, and restarts the service.
+// settings, the NAS credential and the update source. The dialog stages
+// TNCWatcher-Config.json and the DPAPI-encrypted credential in the user's
+// temp folder and launches the elevated helper Apply-TrayConfig.ps1 (UAC
+// prompt), which installs them into the protected data folder and restarts
+// the service.
 //
 // Double-click = open the live log window.
 //
-// Build with service\Build-TrayApp.cmd (uses the C# compiler that ships with
-// Windows - no SDK required). The EXE expects to live in the project root
-// next to TNCcmd-Watcher.log and TNCWatcher-Console.cmd.
+// Layout: an installed copy (TNCWatcher-Setup.exe) has version.json next to
+// this EXE; its data (config, credential, logs) lives in
+// %ProgramData%\TNCWatcher. Without version.json the EXE assumes the old
+// project-folder layout (data next to the EXE, helpers in service\).
+//
+// Updates: Settings -> "Update source" names a folder holding the project
+// (a clone or synced copy). Its releases\latest.json is checked every 30
+// minutes; a newer build is offered in the menu and installed by copying the
+// setup EXE to temp, verifying its SHA-256 and running it with /update. The
+// installed copy never runs anything from the source folder in place, so
+// moving or editing the project cannot break it.
+//
+// Build: installer\Build-Installer.cmd (uses the C# compiler that ships with
+// Windows - no SDK required).
 // ============================================================================
 
 using System;
@@ -82,13 +93,87 @@ static class Program
             return;
         }
 
+        bool openSettings = args.Length > 0 && args[0] == "--settings";
+
         bool createdNew;
         using (Mutex mutex = new Mutex(true, "TNCWatcherTraySingleInstance", out createdNew))
         {
-            if (!createdNew) return; // already running
+            if (!createdNew)
+            {
+                // Already running: ask that instance to show its Settings
+                // dialog (Start Menu "TNCWatcher Settings" shortcut).
+                if (openSettings)
+                {
+                    try
+                    {
+                        EventWaitHandle ev;
+                        if (EventWaitHandle.TryOpenExisting(TrayContext.ShowSettingsEventName, out ev))
+                        {
+                            ev.Set();
+                            ev.Dispose();
+                        }
+                    }
+                    catch { }
+                }
+                return;
+            }
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
-            Application.Run(new TrayContext());
+            Application.Run(new TrayContext(openSettings));
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Where things live. See the header comment for the two layouts.
+// ---------------------------------------------------------------------------
+class AppPaths
+{
+    public readonly string InstallDir;
+    public readonly string DataDir;
+    public readonly bool IsInstalled;
+
+    public AppPaths()
+    {
+        InstallDir = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\');
+        IsInstalled = File.Exists(Path.Combine(InstallDir, "version.json"));
+        DataDir = IsInstalled
+            ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "TNCWatcher")
+            : InstallDir;
+    }
+
+    public string ConfigFile  { get { return Path.Combine(DataDir, "TNCWatcher-Config.json"); } }
+    public string WatcherScript { get { return Path.Combine(InstallDir, "TNCcmd-FolderWatcher.ps1"); } }
+    public string LogFile     { get { return IsInstalled ? Path.Combine(DataDir, "logs", "TNCcmd-Watcher.log") : Path.Combine(DataDir, "TNCcmd-Watcher.log"); } }
+    public string ConsoleCmd  { get { return Path.Combine(InstallDir, "TNCWatcher-Console.cmd"); } }
+    public string ApplyHelper { get { return IsInstalled ? Path.Combine(InstallDir, "Apply-TrayConfig.ps1") : Path.Combine(InstallDir, "service", "Apply-TrayConfig.ps1"); } }
+
+    // Per-user scratch for files the elevated helper picks up.
+    public string StagingDir
+    {
+        get
+        {
+            string d = Path.Combine(Path.GetTempPath(), "TNCWatcher");
+            Directory.CreateDirectory(d);
+            return d;
+        }
+    }
+
+    // Installed version from version.json ("dev" when not installed).
+    public string InstalledVersion
+    {
+        get
+        {
+            try
+            {
+                if (!IsInstalled) return "dev";
+                JavaScriptSerializer ser = new JavaScriptSerializer();
+                Dictionary<string, object> d = ser.Deserialize<Dictionary<string, object>>(File.ReadAllText(Path.Combine(InstallDir, "version.json")));
+                object v;
+                if (d != null && d.TryGetValue("version", out v) && v != null) return v.ToString();
+            }
+            catch { }
+            return "unknown";
         }
     }
 }
@@ -151,9 +236,14 @@ class WatcherConfig
     public int NcSettleDelaySeconds = 45;
     public bool StlUseSubfolderSidecarCheck = true;
     public bool FixtureCutBelowAttach = true;
+    // Folder holding the project (clone or synced copy) to check for updates.
+    // Used only by this tray app; the watcher ignores it.
+    public string UpdateSource = "";
 
-    public static string ConfigPath(string baseDir) { return Path.Combine(baseDir, "TNCWatcher-Config.json"); }
-    public static string ScriptPath(string baseDir) { return Path.Combine(baseDir, "TNCcmd-FolderWatcher.ps1"); }
+    public bool IsConfigured
+    {
+        get { return MachineIP.Trim().Length > 0 && WatchFolder.Trim().Length > 0; }
+    }
 
     // Absolute path of the tool table folder (inside the watch folder unless an
     // absolute path was configured).
@@ -164,11 +254,11 @@ class WatcherConfig
         try { return Path.Combine(WatchFolder, f); } catch { return f; }
     }
 
-    public static WatcherConfig Load(string baseDir)
+    public static WatcherConfig Load(AppPaths paths)
     {
         WatcherConfig c = new WatcherConfig();
-        c.LoadScriptDefaults(ScriptPath(baseDir));
-        c.OverlayJson(ConfigPath(baseDir));
+        c.LoadScriptDefaults(paths.WatcherScript);
+        c.OverlayJson(paths.ConfigFile);
         return c;
     }
 
@@ -250,6 +340,7 @@ class WatcherConfig
             if (d.TryGetValue("NcSettleDelaySeconds", out v) && v != null)   NcSettleDelaySeconds = ToInt(v, NcSettleDelaySeconds);
             if (d.TryGetValue("StlUseSubfolderSidecarCheck", out v) && v is bool) StlUseSubfolderSidecarCheck = (bool)v;
             if (d.TryGetValue("FixtureCutBelowAttach", out v) && v is bool) FixtureCutBelowAttach = (bool)v;
+            if (d.TryGetValue("UpdateSource", out v) && v != null)           UpdateSource = v.ToString();
         }
         catch { }
     }
@@ -267,9 +358,21 @@ class WatcherConfig
         return int.TryParse(v.ToString(), out r) ? r : fallback;
     }
 
-    public void SaveJson(string baseDir)
+    // Writes the settings to targetPath, starting from the current config file
+    // so keys this dialog does not edit (NcStableSeconds, StlWeldCapMM, ...)
+    // survive a save instead of silently reverting to the script defaults.
+    public void SaveJson(string existingPath, string targetPath)
     {
-        Dictionary<string, object> d = new Dictionary<string, object>();
+        JavaScriptSerializer ser = new JavaScriptSerializer();
+        Dictionary<string, object> d = null;
+        try
+        {
+            if (File.Exists(existingPath))
+                d = ser.Deserialize<Dictionary<string, object>>(File.ReadAllText(existingPath));
+        }
+        catch { d = null; }
+        if (d == null) d = new Dictionary<string, object>();
+
         d["MachineIP"]              = MachineIP;
         d["DestinationFolder"]      = DestinationFolder;
         d["WatchFolder"]            = WatchFolder;
@@ -286,8 +389,8 @@ class WatcherConfig
         d["NcSettleDelaySeconds"]   = NcSettleDelaySeconds;
         d["StlUseSubfolderSidecarCheck"] = StlUseSubfolderSidecarCheck;
         d["FixtureCutBelowAttach"] = FixtureCutBelowAttach;
-        JavaScriptSerializer ser = new JavaScriptSerializer();
-        File.WriteAllText(ConfigPath(baseDir), ser.Serialize(d));
+        d["UpdateSource"]          = UpdateSource;
+        File.WriteAllText(targetPath, ser.Serialize(d));
     }
 }
 
@@ -296,32 +399,34 @@ class WatcherConfig
 // ---------------------------------------------------------------------------
 class SettingsForm : Form
 {
-    readonly string baseDir;
+    readonly AppPaths paths;
     TextBox tbIP, tbDest, tbWatch, tbFilter, tbRetries, tbDelay, tbConnTimeout, tbXferTimeout;
     TextBox tbNasUser, tbNasPass;
+    TextBox tbUpdate;
     CheckBox cbSubdirs;
     ComboBox cbToolMode;
     CheckBox cbStlEnable, cbStlSidecar, cbStlCut;
     TextBox tbClearance, tbSettle;
     string loadedToolTableFolder = "ToolTables"; // preserved across save (no UI field)
+    string stagedConfig = null, stagedCredential = null;
 
-    public SettingsForm(string baseDir)
+    public SettingsForm(AppPaths paths)
     {
-        this.baseDir = baseDir;
+        this.paths = paths;
 
-        Text = "TNCWatcher Settings";
+        Text = "TNCWatcher Settings (v" + paths.InstalledVersion + ")";
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
         MinimizeBox = false;
         StartPosition = FormStartPosition.CenterScreen;
-        ClientSize = new Size(520, 768);
+        ClientSize = new Size(520, 822);
         Font = new Font("Segoe UI", 9F);
 
         int y = 14;
-        tbIP     = AddRow("Machine IP:", ref y, null);
-        tbDest   = AddRow("CNC destination folder:", ref y, null);
-        tbWatch  = AddRow("Watch folder:", ref y, "Browse...");
-        tbFilter = AddRow("File filter:", ref y, null);
+        tbIP     = AddRow("Machine IP:", ref y, null, null);
+        tbDest   = AddRow("CNC destination folder:", ref y, null, null);
+        tbWatch  = AddRow("Watch folder:", ref y, "Browse...", "Select the watch folder (network paths supported)");
+        tbFilter = AddRow("File filter:", ref y, null, null);
 
         cbSubdirs = new CheckBox();
         cbSubdirs.Text = "Watch subfolders too (mirrors folder structure on the CNC)";
@@ -329,10 +434,10 @@ class SettingsForm : Form
         Controls.Add(cbSubdirs);
         y += 30;
 
-        tbRetries     = AddRow("Max retries:", ref y, null);
-        tbDelay       = AddRow("Retry delay (seconds):", ref y, null);
-        tbConnTimeout = AddRow("Command timeout (s):", ref y, null);
-        tbXferTimeout = AddRow("Transfer timeout (s):", ref y, null);
+        tbRetries     = AddRow("Max retries:", ref y, null, null);
+        tbDelay       = AddRow("Retry delay (seconds):", ref y, null, null);
+        tbConnTimeout = AddRow("Command timeout (s):", ref y, null, null);
+        tbXferTimeout = AddRow("Transfer timeout (s):", ref y, null, null);
 
         y += 6;
         GroupBox grp = new GroupBox();
@@ -426,8 +531,17 @@ class SettingsForm : Form
         sGrp.Controls.Add(cbStlCut);
         y += 168;
 
+        tbUpdate = AddRow("Update source folder:", ref y, "Browse...",
+            "Select the TNCWatcher project folder (a clone or synced copy) to check for new versions");
+        Label lu2 = new Label();
+        lu2.Text = "Project folder whose releases\\ build is offered as an update. Blank = no update checks.";
+        lu2.ForeColor = Color.DimGray;
+        lu2.SetBounds(12, y - 4, 496, 18);
+        Controls.Add(lu2);
+        y += 20;
+
         Label note = new Label();
-        note.Text = "\"Save && Restart Service\" applies everything (admin prompt appears).";
+        note.Text = "Both buttons need an admin prompt (settings live in a protected folder).";
         note.ForeColor = Color.DimGray;
         note.SetBounds(12, y, 496, 18);
         Controls.Add(note);
@@ -436,21 +550,13 @@ class SettingsForm : Form
         Button btnApply = new Button();
         btnApply.Text = "Save && Restart Service";
         btnApply.SetBounds(150, y, 160, 30);
-        btnApply.Click += delegate { if (SaveAll()) { LaunchApply(); Close(); } };
+        btnApply.Click += delegate { if (SaveAll() && LaunchApply(false)) Close(); };
         Controls.Add(btnApply);
 
         Button btnSave = new Button();
         btnSave.Text = "Save Only";
         btnSave.SetBounds(318, y, 90, 30);
-        btnSave.Click += delegate
-        {
-            if (SaveAll())
-            {
-                MessageBox.Show(this, "Saved. The service picks the changes up on its next restart\n(3-hour auto-restart, reboot, or \"Restart Service\" in the tray menu).",
-                    "TNCWatcher", MessageBoxButtons.OK, MessageBoxIcon.Information);
-                Close();
-            }
-        };
+        btnSave.Click += delegate { if (SaveAll() && LaunchApply(true)) Close(); };
         Controls.Add(btnSave);
 
         Button btnCancel = new Button();
@@ -463,7 +569,7 @@ class SettingsForm : Form
         LoadValues();
     }
 
-    TextBox AddRow(string label, ref int y, string browseText)
+    TextBox AddRow(string label, ref int y, string browseText, string browseDescription)
     {
         Label l = new Label();
         l.Text = label;
@@ -484,7 +590,7 @@ class SettingsForm : Form
             {
                 using (FolderBrowserDialog dlg = new FolderBrowserDialog())
                 {
-                    dlg.Description = "Select the watch folder (network paths supported)";
+                    dlg.Description = browseDescription;
                     dlg.ShowNewFolderButton = true;
                     try { if (tb.Text.Length > 0 && Directory.Exists(tb.Text)) dlg.SelectedPath = tb.Text; } catch { }
                     if (dlg.ShowDialog(this) == DialogResult.OK) tb.Text = dlg.SelectedPath;
@@ -499,7 +605,7 @@ class SettingsForm : Form
 
     void LoadValues()
     {
-        WatcherConfig c = WatcherConfig.Load(baseDir);
+        WatcherConfig c = WatcherConfig.Load(paths);
         tbIP.Text          = c.MachineIP;
         tbDest.Text        = c.DestinationFolder;
         tbWatch.Text       = c.WatchFolder;
@@ -516,6 +622,7 @@ class SettingsForm : Form
         cbStlCut.Checked     = c.FixtureCutBelowAttach;
         tbClearance.Text     = c.FixtureClearanceMM.ToString(CultureInfo.InvariantCulture);
         tbSettle.Text        = c.NcSettleDelaySeconds.ToString(CultureInfo.InvariantCulture);
+        tbUpdate.Text        = c.UpdateSource;
     }
 
     bool SaveAll()
@@ -563,6 +670,18 @@ class SettingsForm : Form
             return false;
         }
 
+        string updateSrc = tbUpdate.Text.Trim();
+        if (updateSrc.Length > 0 && !Directory.Exists(updateSrc))
+        {
+            DialogResult r = MessageBox.Show(this,
+                "The update source folder does not exist right now:\n" + updateSrc +
+                "\n\nSave it anyway? (Update checks will report it as unreachable until it exists.)",
+                "TNCWatcher", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+            if (r != DialogResult.Yes) return false;
+        }
+
+        stagedConfig = null;
+        stagedCredential = null;
         try
         {
             WatcherConfig c = new WatcherConfig();
@@ -582,7 +701,9 @@ class SettingsForm : Form
             c.FixtureCutBelowAttach = cbStlCut.Checked;
             c.FixtureClearanceMM = clearance;
             c.NcSettleDelaySeconds = settle;
-            c.SaveJson(baseDir);
+            c.UpdateSource = updateSrc;
+            stagedConfig = Path.Combine(paths.StagingDir, "TNCWatcher-Config.staged.json");
+            c.SaveJson(paths.ConfigFile, stagedConfig);
         }
         catch (Exception ex)
         {
@@ -598,7 +719,8 @@ class SettingsForm : Form
                 // place and locks the ACL to SYSTEM + Administrators.
                 byte[] plain = Encoding.UTF8.GetBytes(user + "\n" + pass);
                 byte[] enc = ProtectedData.Protect(plain, null, DataProtectionScope.LocalMachine);
-                File.WriteAllBytes(Path.Combine(baseDir, "service", "nas-credential.staged.bin"), enc);
+                stagedCredential = Path.Combine(paths.StagingDir, "nas-credential.staged.bin");
+                File.WriteAllBytes(stagedCredential, enc);
             }
             catch (Exception ex)
             {
@@ -610,22 +732,29 @@ class SettingsForm : Form
         return true;
     }
 
-    void LaunchApply()
+    // Hands the staged files to the elevated helper. Returns false (dialog
+    // stays open) if the admin prompt was declined - nothing is saved then.
+    bool LaunchApply(bool noRestart)
     {
-        string helper = Path.Combine(baseDir, "service", "Apply-TrayConfig.ps1");
+        string args = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"" + paths.ApplyHelper + "\"";
+        if (stagedConfig != null)     args += " -StagedConfig \"" + stagedConfig + "\"";
+        if (stagedCredential != null) args += " -StagedCredential \"" + stagedCredential + "\"";
+        if (noRestart)                args += " -NoRestart";
         try
         {
             ProcessStartInfo psi = new ProcessStartInfo();
             psi.FileName = "powershell.exe";
-            psi.Arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"" + helper + "\"";
+            psi.Arguments = args;
             psi.Verb = "runas";
             psi.UseShellExecute = true;
             Process.Start(psi);
+            return true;
         }
         catch
         {
-            MessageBox.Show(this, "Admin prompt was declined - settings are saved but the service was NOT restarted.\nUse \"Restart Service\" in the tray menu to apply them later.",
+            MessageBox.Show(this, "The admin prompt was declined, so nothing was saved.\nClick Save again and approve the prompt to apply the settings.",
                 "TNCWatcher", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return false;
         }
     }
 
@@ -837,12 +966,135 @@ class ToastForm : Form
 }
 
 // ---------------------------------------------------------------------------
+// Update check against the configured source folder
+// ---------------------------------------------------------------------------
+class UpdateInfo
+{
+    public string State = "off";   // off | unreachable | nobuild | current | available | error
+    public string Message = "";
+    public string Version = "";
+    public string SetupPath = "";
+    public string Sha256 = "";
+}
+
+static class UpdateChecker
+{
+    // Reads <source>\releases\latest.json (written by installer\Build-Installer)
+    // and compares it with the installed version. Never runs or locks anything
+    // in the source folder.
+    public static UpdateInfo Check(string source, string installed)
+    {
+        UpdateInfo u = new UpdateInfo();
+        if (source == null || source.Trim().Length == 0)
+        {
+            u.Message = "Updates: no source folder set (Settings)";
+            return u;
+        }
+        try
+        {
+            if (!Directory.Exists(source))
+            {
+                u.State = "unreachable";
+                u.Message = "Updates: source folder not found";
+                return u;
+            }
+            string srcVersion = ReadVersionFile(Path.Combine(source, "VERSION"));
+            string manifest = Path.Combine(Path.Combine(source, "releases"), "latest.json");
+            if (!File.Exists(manifest))
+            {
+                u.State = "nobuild";
+                u.Message = "Updates: no build in source" + (srcVersion != null ? " (v" + srcVersion + ")" : "") + " - run Build-Installer";
+                return u;
+            }
+
+            JavaScriptSerializer ser = new JavaScriptSerializer();
+            Dictionary<string, object> d = ser.Deserialize<Dictionary<string, object>>(File.ReadAllText(manifest));
+            object v;
+            u.Version   = (d.TryGetValue("version", out v) && v != null) ? v.ToString() : "";
+            string file = (d.TryGetValue("file", out v) && v != null) ? v.ToString() : "";
+            u.Sha256    = (d.TryGetValue("sha256", out v) && v != null) ? v.ToString() : "";
+            u.SetupPath = Path.Combine(Path.Combine(source, "releases"), file);
+
+            if (u.Version.Length == 0 || file.Length == 0 || !File.Exists(u.SetupPath))
+            {
+                u.State = "error";
+                u.Message = "Updates: release in source is incomplete (still syncing?)";
+                return u;
+            }
+
+            if (Compare(u.Version, installed) > 0)
+            {
+                u.State = "available";
+                u.Message = "Install update v" + u.Version + " (installed v" + installed + ")";
+            }
+            else
+            {
+                u.State = "current";
+                u.Message = "Up to date (v" + installed + ")";
+                if (srcVersion != null && Compare(srcVersion, u.Version) > 0)
+                    u.Message += " - source v" + srcVersion + " not built yet";
+            }
+        }
+        catch (Exception ex)
+        {
+            u.State = "error";
+            u.Message = "Updates: check failed (" + Truncate(ex.Message, 60) + ")";
+        }
+        return u;
+    }
+
+    static string ReadVersionFile(string path)
+    {
+        try { if (File.Exists(path)) { string s = File.ReadAllText(path).Trim(); if (s.Length > 0) return s; } }
+        catch { }
+        return null;
+    }
+
+    // Numeric dotted-version compare; anything unparsable (e.g. "dev") is 0.
+    public static int Compare(string a, string b)
+    {
+        return Parse(a).CompareTo(Parse(b));
+    }
+
+    static Version Parse(string s)
+    {
+        Version v;
+        if (s != null)
+        {
+            Match m = Regex.Match(s, @"\d+(\.\d+){1,3}");
+            if (m.Success && Version.TryParse(m.Value, out v)) return v;
+        }
+        return new Version(0, 0);
+    }
+
+    static string Truncate(string s, int max)
+    {
+        if (s == null) return "";
+        return s.Length <= max ? s : s.Substring(0, max - 1) + "…";
+    }
+
+    public static string Sha256Of(string path)
+    {
+        using (SHA256 sha = SHA256.Create())
+        using (FileStream fs = File.OpenRead(path))
+        {
+            byte[] h = sha.ComputeHash(fs);
+            StringBuilder sb = new StringBuilder();
+            foreach (byte b in h) sb.Append(b.ToString("x2"));
+            return sb.ToString();
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Tray context
 // ---------------------------------------------------------------------------
 class TrayContext : ApplicationContext
 {
     const string ServiceName = "TNCWatcher";
     const string RunKeyName  = "TNCWatcherTray";
+    public const string ShowSettingsEventName = "TNCWatcherTrayShowSettings";
+    const int UpdateCheckMinutes = 30;
 
     NotifyIcon trayIcon;
     System.Windows.Forms.Timer pollTimer;
@@ -850,10 +1102,22 @@ class TrayContext : ApplicationContext
     ToolStripMenuItem lastSentItem;
     ToolStripMenuItem activityItem;
     ToolStripMenuItem startupItem;
+    ToolStripMenuItem versionItem;
+    ToolStripMenuItem updateItem;
 
-    string baseDir;
+    readonly AppPaths paths;
     string logPath;
     string consoleCmd;
+
+    // UI-thread marshalling for background update checks and the
+    // "open Settings" signal from a second launch.
+    readonly Control invoker;
+    EventWaitHandle settingsEvent;
+    UpdateInfo lastUpdate;
+    string toastedUpdateVersion = "";
+    DateTime lastUpdateCheck = DateTime.MinValue;
+    DateTime configStamp = DateTime.MinValue;
+    int updateCheckRunning = 0;
 
     string lastStatus = null;
     string lastLogLine = "";
@@ -885,11 +1149,15 @@ class TrayContext : ApplicationContext
     // never repeats (see lastOfflineToastFile).
     const int RetryBalloonCooldownSeconds = 240;
 
-    public TrayContext()
+    public TrayContext(bool openSettings)
     {
-        baseDir    = AppDomain.CurrentDomain.BaseDirectory;
-        logPath    = Path.Combine(baseDir, "TNCcmd-Watcher.log");
-        consoleCmd = Path.Combine(baseDir, "TNCWatcher-Console.cmd");
+        paths      = new AppPaths();
+        logPath    = paths.LogFile;
+        consoleCmd = paths.ConsoleCmd;
+
+        invoker = new Control();
+        invoker.CreateControl();
+        IntPtr forceHandle = invoker.Handle;   // BeginInvoke needs a real window handle
 
         ContextMenuStrip menu = new ContextMenuStrip();
         statusItem = new ToolStripMenuItem("Service: ...");
@@ -909,6 +1177,14 @@ class TrayContext : ApplicationContext
         menu.Items.Add("Open Watch Folder", null, delegate { OpenWatchFolder(); });
         menu.Items.Add("Restart Service (admin)", null, delegate { RestartService(); });
         menu.Items.Add(new ToolStripSeparator());
+        versionItem = new ToolStripMenuItem("TNCWatcher v" + paths.InstalledVersion + (paths.IsInstalled ? "" : " (not installed)"));
+        versionItem.Enabled = false;
+        menu.Items.Add(versionItem);
+        updateItem = new ToolStripMenuItem("Updates: checking...", null, delegate { InstallUpdate(); });
+        updateItem.Enabled = false;
+        menu.Items.Add(updateItem);
+        menu.Items.Add("Check for updates now", null, delegate { CheckUpdatesAsync(true); });
+        menu.Items.Add(new ToolStripSeparator());
         startupItem = new ToolStripMenuItem("Start with Windows", null, delegate { ToggleStartup(); });
         menu.Items.Add(startupItem);
         menu.Items.Add("Exit monitor (service keeps running)", null, delegate { ExitApp(); });
@@ -926,22 +1202,113 @@ class TrayContext : ApplicationContext
         UpdateStartupCheckmark();
         InitLastSentFromLog();
 
+        try
+        {
+            settingsEvent = new EventWaitHandle(false, EventResetMode.AutoReset, ShowSettingsEventName);
+            ThreadPool.RegisterWaitForSingleObject(settingsEvent,
+                delegate { try { invoker.BeginInvoke((MethodInvoker)ShowSettings); } catch { } },
+                null, -1, false);
+        }
+        catch { }
+
         pollTimer = new System.Windows.Forms.Timer();
         pollTimer.Interval = 3000;
         pollTimer.Tick += delegate { Poll(); };
         pollTimer.Start();
         Poll();
+
+        // First run on a fresh install: nothing configured yet, so go straight
+        // to Settings instead of sitting red in the tray.
+        if (openSettings || !WatcherConfig.Load(paths).IsConfigured) ShowSettings();
     }
 
     void ShowSettings()
     {
         if (settingsForm != null && !settingsForm.IsDisposed)
         {
+            if (settingsForm.WindowState == FormWindowState.Minimized) settingsForm.WindowState = FormWindowState.Normal;
             settingsForm.Activate();
             return;
         }
-        settingsForm = new SettingsForm(baseDir);
+        settingsForm = new SettingsForm(paths);
         settingsForm.Show();
+        settingsForm.Activate();
+    }
+
+    // ---------------------------------------------------------------- updates
+
+    void CheckUpdatesAsync(bool manual)
+    {
+        if (Interlocked.Exchange(ref updateCheckRunning, 1) == 1) return;
+        lastUpdateCheck = DateTime.Now;
+        string source = WatcherConfig.Load(paths).UpdateSource;
+        string installed = paths.InstalledVersion;
+        ThreadPool.QueueUserWorkItem(delegate
+        {
+            // Off the UI thread: an unreachable network path can block for a
+            // long time and must not freeze the tray icon.
+            UpdateInfo u = UpdateChecker.Check(source, installed);
+            try { invoker.BeginInvoke((MethodInvoker)delegate { ApplyUpdateInfo(u, manual); }); }
+            catch { }
+            Interlocked.Exchange(ref updateCheckRunning, 0);
+        });
+    }
+
+    void ApplyUpdateInfo(UpdateInfo u, bool manual)
+    {
+        lastUpdate = u;
+        updateItem.Text = u.Message;
+        updateItem.Enabled = (u.State == "available");
+        updateItem.Font = (u.State == "available") ? new Font(SystemFonts.MenuFont, FontStyle.Bold) : SystemFonts.MenuFont;
+
+        if (u.State == "available" && (manual || u.Version != toastedUpdateVersion))
+        {
+            toastedUpdateVersion = u.Version;
+            ShowToast("Update available", "TNCWatcher v" + u.Version + " is ready. Right-click the tray icon -> \"Install update\".", ToastGreen, 10000);
+        }
+        else if (manual)
+        {
+            ShowToast("TNCWatcher updates", u.Message, (u.State == "current") ? ToastGreen : ToastOrange, 6000);
+        }
+    }
+
+    void InstallUpdate()
+    {
+        UpdateInfo u = lastUpdate;
+        if (u == null || u.State != "available") return;
+        string local = null;
+        try
+        {
+            // Run a private copy: the source folder may be moved, re-synced or
+            // rebuilt at any moment, and the setup must not depend on it.
+            string dir = Path.Combine(Path.GetTempPath(), "TNCWatcher-Update");
+            Directory.CreateDirectory(dir);
+            local = Path.Combine(dir, "TNCWatcher-Setup-" + u.Version + ".exe");
+            File.Copy(u.SetupPath, local, true);
+
+            if (u.Sha256.Length > 0 && !string.Equals(UpdateChecker.Sha256Of(local), u.Sha256, StringComparison.OrdinalIgnoreCase))
+            {
+                try { File.Delete(local); } catch { }
+                MessageBox.Show("The update file does not match its checksum - the build may still be copying or syncing.\nTry again in a minute.",
+                    "TNCWatcher update", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            ProcessStartInfo psi = new ProcessStartInfo(local, "/update");
+            psi.UseShellExecute = true;   // setup re-launches itself elevated (one UAC prompt)
+            Process.Start(psi);
+        }
+        catch (System.ComponentModel.Win32Exception)
+        {
+            return;   // admin prompt declined - stay as we are
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show("Could not start the update:\n" + ex.Message, "TNCWatcher update", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+        // Setup replaces this EXE and relaunches the tray when it is done.
+        ExitApp();
     }
 
     // ------------------------------------------------------------------ toasts
@@ -1003,6 +1370,16 @@ class TrayContext : ApplicationContext
         }
 
         ReadNewLogLines();
+
+        // Re-check for updates on schedule, and right away when the settings
+        // file changes (e.g. the update source was just edited).
+        DateTime stamp = DateTime.MinValue;
+        try { if (File.Exists(paths.ConfigFile)) stamp = File.GetLastWriteTimeUtc(paths.ConfigFile); } catch { }
+        if (stamp != configStamp || (DateTime.Now - lastUpdateCheck).TotalMinutes >= UpdateCheckMinutes)
+        {
+            configStamp = stamp;
+            CheckUpdatesAsync(false);
+        }
 
         statusItem.Text = "Service: " + status;
         lastSentItem.Text = (lastSentFile.Length > 0)
@@ -1215,7 +1592,7 @@ class TrayContext : ApplicationContext
             if (File.Exists(consoleCmd))
             {
                 ProcessStartInfo psi = new ProcessStartInfo(consoleCmd);
-                psi.WorkingDirectory = baseDir;
+                psi.WorkingDirectory = paths.InstallDir;
                 psi.UseShellExecute = true;
                 Process.Start(psi);
             }
@@ -1231,7 +1608,7 @@ class TrayContext : ApplicationContext
     {
         try
         {
-            WatcherConfig c = WatcherConfig.Load(baseDir);
+            WatcherConfig c = WatcherConfig.Load(paths);
             if (c.WatchFolder != null && c.WatchFolder.Length > 0)
                 Process.Start("explorer.exe", "\"" + c.WatchFolder + "\"");
         }
@@ -1265,8 +1642,13 @@ class TrayContext : ApplicationContext
         {
             using (RegistryKey rk = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", true))
             {
-                if (rk != null && rk.GetValue(RunKeyName) == null)
-                    rk.SetValue(RunKeyName, "\"" + Application.ExecutablePath + "\"");
+                if (rk == null) return;
+                string want = "\"" + Application.ExecutablePath + "\"";
+                object cur = rk.GetValue(RunKeyName);
+                // Missing, or left pointing at an old location (e.g. the
+                // project folder from before the app was installed).
+                if (cur == null || (paths.IsInstalled && !string.Equals(cur.ToString(), want, StringComparison.OrdinalIgnoreCase)))
+                    rk.SetValue(RunKeyName, want);
             }
         }
         catch { }
@@ -1375,6 +1757,7 @@ class TrayContext : ApplicationContext
     void ExitApp()
     {
         pollTimer.Stop();
+        if (settingsEvent != null) { try { settingsEvent.Dispose(); } catch { } }
         foreach (ToastForm t in toasts.ToArray())
         {
             try { t.Close(); } catch { }

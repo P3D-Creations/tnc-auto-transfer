@@ -2,7 +2,7 @@
 <#
 ================================================================================
   TNCcmd Folder Watcher
-  Version: 1.11.1
+  Version: 1.12.0
   Date:    2026-07-02
   Author:  Xander Luciano
   Docs:    https://notes.xanderluciano.com/heidenhain-tnccmd-auto-transfer
@@ -70,8 +70,10 @@ $WatcherMode = "Asynchronous"  # Options: "Synchronous" or "Asynchronous"
 # MACHINE CONNECTION
 # ------------------------------
 
-# Machine IP address - Change this to your CNC machine's IP
-$MachineIP = "192.168.2.27"
+# Machine IP address of the CNC. Deliberately blank: set it per installation
+# in the tray app's Settings (saved to TNCWatcher-Config.json). The watcher
+# idles with a "not configured" message until it is set.
+$MachineIP = ""
 
 # Destination folder on the CNC machine
 # - TNC:\ is the root of the machine's storage
@@ -90,11 +92,10 @@ $TransferTimeoutSeconds = 600
 # FOLDER SETTINGS
 # ------------------------------
 
-# Watch folder path
-# - Use ".\WatchFolder" for a subfolder next to this script
-# - Use $PSScriptRoot for the same folder as the script
-# - Or specify a full path like "C:\NCPrograms\ToMachine" or a UNC path like "\\Server\Share\Folder"
-$WatchFolder = "\\P3D_NAS\Machines\Kern\nc_prog\WatchFolder"
+# Watch folder path - a full path like "C:\NCPrograms\ToMachine" or a UNC path
+# like "\\Server\Share\Folder". Deliberately blank: set it per installation in
+# the tray app's Settings. The watcher idles until it is set.
+$WatchFolder = ""
 
 # File filter - which files to watch for
 # - "*.h" for Heidenhain NC programs only
@@ -111,8 +112,9 @@ $IncludeSubdirectories = $true
 # (DPAPI, machine-bound) and authenticates to the watch folder's SMB share
 # with those credentials before watching. This lets the service run as
 # LocalSystem and still reach a NAS that requires a login.
-# Create/update the file with: service\Set-NASCredential.cmd
-$NASCredentialFile = ".\service\nas-credential.bin"
+# Create/update it from the tray Settings, or with Set-NASCredential.cmd.
+# A relative name resolves into the data folder (see "DATA FOLDER" below).
+$NASCredentialFile = "nas-credential.bin"
 
 # ------------------------------
 # TRANSFER OPTIONS
@@ -339,7 +341,7 @@ $RetryDelaySeconds = 30          # Seconds between retries
 # ------------------------------
 
 $EnableLogging = $true
-$LogFile = ".\TNCcmd-Watcher.log"
+$LogFile = "TNCcmd-Watcher.log"   # relative = inside the logs subfolder of the data folder
 
 # ------------------------------
 # TNCcmd PATH
@@ -356,12 +358,41 @@ $TNCcmdPath = "C:\Program Files (x86)\HEIDENHAIN\TNCremo\TNCcmd.exe"
 $ScriptDir = if ($PSScriptRoot) { $PSScriptRoot } else { Get-Location }
 
 # ----------------------------------------------------------------------------
+# DATA FOLDER
+# An installed copy (TNCWatcher-Setup.exe puts version.json next to this
+# script) keeps everything that belongs to THIS computer - config, NAS
+# credential, logs - in %ProgramData%\TNCWatcher, so the program files can be
+# replaced by an update without touching any of it. Run straight from the
+# project folder (development), the data folder is the script's own folder.
+# TNCWATCHER_DATA overrides both.
+# ----------------------------------------------------------------------------
+$VersionFile = Join-Path $ScriptDir "version.json"
+$IsInstalled = Test-Path $VersionFile
+$DataDir = if ($env:TNCWATCHER_DATA) { $env:TNCWATCHER_DATA }
+           elseif ($IsInstalled) { Join-Path $env:ProgramData "TNCWatcher" }
+           else { $ScriptDir }
+$LogDir = if ($IsInstalled -or $env:TNCWATCHER_DATA) { Join-Path $DataDir "logs" } else { $DataDir }
+
+$AppVersion = "dev"
+try {
+    if ($IsInstalled) {
+        $vj = Get-Content $VersionFile -Raw | ConvertFrom-Json
+        if ($vj.version) { $AppVersion = [string]$vj.version }
+        if ($vj.commit)  { $AppVersion += " ($($vj.commit))" }
+    }
+    else {
+        $hdr = Select-String -Path $PSCommandPath -Pattern '^\s*Version:\s*(\S+)' -List -ErrorAction Stop
+        if ($hdr) { $AppVersion = $hdr.Matches[0].Groups[1].Value + "-dev" }
+    }
+} catch {}
+
+# ----------------------------------------------------------------------------
 # OPTIONAL CONFIG FILE OVERRIDES
-# If TNCWatcher-Config.json exists next to this script (written by the tray
+# If TNCWatcher-Config.json exists in the data folder (written by the tray
 # app's Settings dialog), values in it override the defaults above. Delete the
 # file to fall back to the script defaults.
 # ----------------------------------------------------------------------------
-$ConfigFile = Join-Path $ScriptDir "TNCWatcher-Config.json"
+$ConfigFile = Join-Path $DataDir "TNCWatcher-Config.json"
 $ConfigOverridesActive = $false
 if (Test-Path $ConfigFile) {
     try {
@@ -395,14 +426,23 @@ if (Test-Path $ConfigFile) {
         # Malformed config file - ignore and use script defaults
     }
 }
-$WatchFolder = if ([System.IO.Path]::IsPathRooted($WatchFolder)) { $WatchFolder } else { Join-Path $ScriptDir $WatchFolder }
-$LogFile = if ([System.IO.Path]::IsPathRooted($LogFile)) { $LogFile } else { Join-Path $ScriptDir $LogFile }
-$NASCredentialFile = if ([System.IO.Path]::IsPathRooted($NASCredentialFile)) { $NASCredentialFile } else { Join-Path $ScriptDir $NASCredentialFile }
+# A blank machine IP or watch folder means this installation has not been set
+# up yet. Never resolve a blank watch folder against the script folder - that
+# would watch the program files.
+$IsConfigured = ($MachineIP.Trim().Length -gt 0) -and ($WatchFolder.Trim().Length -gt 0)
+if ($IsConfigured -and -not [System.IO.Path]::IsPathRooted($WatchFolder)) { $WatchFolder = Join-Path $ScriptDir $WatchFolder }
+$LogFile = if ([System.IO.Path]::IsPathRooted($LogFile)) { $LogFile } else { Join-Path $LogDir $LogFile }
+try { if (-not (Test-Path $LogDir)) { New-Item -ItemType Directory -Path $LogDir -Force | Out-Null } } catch {}
+$NASCredentialFile = if ([System.IO.Path]::IsPathRooted($NASCredentialFile)) { $NASCredentialFile }
+                     elseif ($IsInstalled -or $env:TNCWATCHER_DATA) { Join-Path $DataDir $NASCredentialFile }
+                     else { Join-Path $ScriptDir (Join-Path "service" $NASCredentialFile) }
 $StlPrepExe = if ([System.IO.Path]::IsPathRooted($StlPrepExe)) { $StlPrepExe } else { Join-Path $ScriptDir $StlPrepExe }
 
 # Tool table folder lives inside the watch folder unless an absolute path was
 # given; backups go in its "Backups" subfolder.
-$ToolTableFolder = if ([System.IO.Path]::IsPathRooted($ToolTableFolder)) { $ToolTableFolder } else { Join-Path $WatchFolder $ToolTableFolder }
+$ToolTableFolder = if ([System.IO.Path]::IsPathRooted($ToolTableFolder)) { $ToolTableFolder }
+                   elseif ($IsConfigured) { Join-Path $WatchFolder $ToolTableFolder }
+                   else { $ToolTableFolder }
 $ToolTableBackupFolder = Join-Path $ToolTableFolder "Backups"
 
 # Build the exclusion regex used by every watcher entry point. Files whose path
@@ -2331,6 +2371,28 @@ function Start-AsynchronousWatcher {
     }
 }
 
+function Wait-ForConfiguration {
+    <#
+    .SYNOPSIS
+        Idles until the machine IP and watch folder are configured, then exits
+        so the service wrapper restarts the watcher with the new settings.
+        Waiting in-process (instead of exiting right away) keeps the service
+        Running rather than tripping NSSM's crash throttle into Paused.
+    #>
+    Write-Log "NOT CONFIGURED: machine IP and/or watch folder are empty." "WARNING"
+    Write-Log "Open the TNCWatcher tray icon -> Settings to set them. Waiting for $ConfigFile ..." "WARNING"
+
+    $stamp = if (Test-Path $ConfigFile) { (Get-Item $ConfigFile).LastWriteTimeUtc } else { [DateTime]::MinValue }
+    while ($true) {
+        Start-Sleep -Seconds 15
+        $now = if (Test-Path $ConfigFile) { (Get-Item $ConfigFile).LastWriteTimeUtc } else { [DateTime]::MinValue }
+        if ($now -ne $stamp) {
+            Write-Log "Configuration changed - restarting the watcher to load it." "INFO"
+            exit 0
+        }
+    }
+}
+
 function Start-FolderWatcher {
     <#
     .SYNOPSIS
@@ -2338,10 +2400,19 @@ function Start-FolderWatcher {
     #>
     
     Write-Log "=============================================="
-    Write-Log "Heidenhain TNCcmd Folder Watcher v1.11.1"
+    Write-Log "Heidenhain TNCcmd Folder Watcher v$AppVersion"
     Write-Log "=============================================="
+    Write-Log "Program Folder:  $ScriptDir$(if ($IsInstalled) { ' (installed)' } else { ' (running from project folder)' })"
+    Write-Log "Data Folder:     $DataDir"
     if ($ConfigOverridesActive) {
         Write-Log "Config File:     $ConfigFile (overrides active)"
+    }
+    else {
+        Write-Log "Config File:     $ConfigFile (not found - using script defaults)"
+    }
+
+    if (-not $IsConfigured) {
+        Wait-ForConfiguration
     }
     Write-Log "Watcher Mode:    $WatcherMode"
     Write-Log "Machine IP:      $MachineIP"

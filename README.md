@@ -1,6 +1,8 @@
 # Heidenhain TNCcmd Automatic File Transfer
 
-> **Version:** 1.6.1 | **Date:** 2026-07-02 | **Author:** [Xander Luciano](https://notes.xanderluciano.com/heidenhain-tnccmd-auto-transfer)
+> **Version:** 1.12.0 | **Date:** 2026-12-03 | **Author:** [Xander Luciano](https://notes.xanderluciano.com/heidenhain-tnccmd-auto-transfer)
+>
+> **Installing on a shop PC?** Run `releases\TNCWatcher-Setup.exe` — see [Installing](#installing-windows-service--tray-monitor). Nothing needs to stay in the project folder afterwards.
 
 Scripts for automatically sending files to Heidenhain CNC controllers over the network.
 
@@ -12,6 +14,8 @@ Drop an NC program into a watched folder and it is uploaded to the machine autom
 
 | Version | Date | Changes |
 |---------|------|---------|
+| 1.12.0 | 2026-12-03 | **Standalone Windows installer** (`TNCWatcher-Setup.exe`): program files in `C:\Program Files\TNCWatcher`, this PC's settings/NAS credential/logs in `C:\ProgramData\TNCWatcher`, so an install no longer depends on the project folder; imports settings and log history from an older project-folder install; **update detection** — the tray checks a configurable project folder for a newer build and installs it; Start Menu shortcuts and an Apps & Features uninstall entry. The watcher ships with **no site-specific defaults** (blank machine IP / watch folder) and idles with a "not configured" message until they are set. Tray settings saves now keep config keys the dialog does not show. |
+| 1.7–1.11 | 2026-08 – 10 | STOCK/PART/FIXTURE **STL transfer** with decimation to the control's 20k-triangle limit, fixture clearance shrink and plane cut, watertight/fold repair; size-stability settle gate for the post's transient program copies; standalone programs no longer stall on leftover program folders. See `docs/`. |
 | 1.6.1 | 2026-07-02 | **Fixed the tool-table destination path** (`TNC:\\table\\` → `TNC:\table\`), which was silently breaking the pre-transfer **backup**; added a dedicated **`ToolTables` folder** inside the watch folder (any file dropped there is sent as a tool table, never to the NC-program location) with **backups kept in its `Backups` subfolder**, both excluded from normal watching; added tool-table controls to the tray **Settings** dialog (Merge/Overwrite, open folder, browse-and-send) |
 | 1.6.0 | 2026-07-02 | Runs as a **Windows service** at boot (no login required); **system-tray monitor** with desktop toast notifications, settings GUI, live-log viewer, and "last sent file" status; fixed a transfer **hang** when the machine was unreachable (async I/O with a hard timeout); watcher **auto-recovery** from NAS/network drops plus a fallback rescan and heartbeat; distinct handling for **machine-unreachable vs. file-locked** retries; **DPAPI-encrypted NAS authentication** so the service can run as LocalSystem and still reach a network share; **JSON config overrides** editable from the tray; 3-hour service auto-restart safety net; log rotation |
 | 1.5.0 | 2026-03-23 | Tool-table routing to `TNC:\table\` with Merge or Overwrite modes and automatic timestamped backups |
@@ -19,7 +23,7 @@ Drop an NC program into a watched folder and it is uploaded to the machine autom
 | 1.1.0 | 2026-03-16 | Added dual watcher modes (Synchronous/Asynchronous), fixed event handling reliability, improved code structure |
 | 1.0.0 | 2026-03-12 | Initial release with folder watcher and batch file scripts |
 
-> **Upgrading from 1.1.0?** The folder watcher still runs standalone exactly as before — just double-click or run the `.ps1`. Everything in 1.6.0 (service, tray, notifications) is optional and layered on top. See [Running as a Windows Service](#running-as-a-windows-service-recommended-for-24-7) and [System Tray Monitor](#system-tray-monitor).
+> **Upgrading from 1.1.0?** The folder watcher still runs standalone exactly as before — just double-click or run the `.ps1`. Everything in 1.6.0 (service, tray, notifications) is optional and layered on top. See [Running as a Windows Service](#installing-windows-service--tray-monitor) and [System Tray Monitor](#system-tray-monitor).
 
 ---
 
@@ -98,7 +102,7 @@ Download from Heidenhain:
 
 ### New in 1.6.0 — Unattended operation
 
-- **Runs as a Windows service** at boot, before any user logs in — see [Running as a Windows Service](#running-as-a-windows-service-recommended-for-24-7)
+- **Runs as a Windows service** at boot, before any user logs in — see [Running as a Windows Service](#installing-windows-service--tray-monitor)
 - **System-tray monitor** with desktop toast notifications (transfer complete / machine unreachable / file locked), a settings GUI, a live-log viewer, and a "last sent file" readout — see [System Tray Monitor](#system-tray-monitor)
 - **Authenticated NAS access** via a Windows DPAPI-encrypted credential, so the service can reach a login-protected network share while running as LocalSystem — see [NAS / Network-Share Authentication](#nas--network-share-authentication)
 - **Self-healing** — recreates the folder watcher if the NAS connection drops, rescans every 5 minutes as a safety net, logs a periodic heartbeat, and is auto-restarted every 3 hours as a belt-and-suspenders guard against hangs
@@ -292,7 +296,9 @@ powershell -ExecutionPolicy Bypass -File ".\TNCcmd-FolderWatcher.ps1"
 ### Service (TNCWatcher) won't start
 - **Watch folder is on a NAS:** the service can't reach the share. Store a NAS credential with `service/Set-NASCredential.cmd`, or run the service as your own user with `service/Set-TNCWatcherAccount.cmd`.
 - **Used the "run as my user" option and later changed your Windows password:** re-run `service/Set-TNCWatcherAccount.cmd` with the new password. (Not needed if you used the DPAPI NAS-credential method — that's unaffected by Windows password changes.)
-- Check the log via `TNCWatcher-Console.cmd`, or `service/service-console.log` for fatal startup errors.
+- **Log says "NOT CONFIGURED":** open the tray icon → *Settings* and set the machine IP and watch folder.
+- Check the log via Start Menu → *TNCWatcher Live Log*, or `C:\ProgramData\TNCWatcher\logs\service-console.log` for fatal startup errors.
+- **Service shows "Paused":** NSSM pauses a service whose script keeps exiting immediately (e.g. the script file was moved or deleted). Re-run `TNCWatcher-Setup.exe` to repair it.
 
 ### A file is stuck "Waiting to retry"
 - If the toast/log says **locked on controller**, the program is open or the machine is in **Running** mode — set it to **Manual** or close the program on the control to free it. The file transfers automatically once it's free.
@@ -304,45 +310,76 @@ powershell -ExecutionPolicy Bypass -File ".\TNCcmd-FolderWatcher.ps1"
 
 ---
 
-## Running as a Windows Service (Recommended for 24-7)
+## Installing (Windows service + tray monitor)
 
-For unattended shop-floor use, install the watcher as a Windows **service** so it starts at boot, runs with no user logged in, and stays available to everyone as long as the PC is on. All of the setup is scripted in the [`service/`](service/) folder — you don't need to run NSSM by hand.
+For unattended shop-floor use the watcher runs as a Windows **service**: it starts at boot, runs with no user logged in, and stays available to everyone as long as the PC is on. One installer sets everything up.
 
 ### Install
 
-1. Double-click **`service/Install-TNCWatcher-Service.cmd`** (it self-elevates via UAC).
-2. That's it. The installer:
-   - Registers a service named **TNCWatcher** using a bundled copy of [NSSM](https://nssm.cc/).
-   - Sets it to **start at boot** (delayed, so the network/NAS is up first) and to **auto-restart** if the script ever crashes.
-   - Creates a scheduled task **`TNCWatcher-3h-Restart`** that restarts the service every 3 hours as a safety net against hangs.
-   - Starts the service and prints the last lines of the log so you can confirm it connected.
+1. Copy **`releases\TNCWatcher-Setup.exe`** to the PC (or run it from the project folder) and double-click it. It asks for admin rights once.
+2. Review the window and click **Install**. Setup:
+   - Copies the program to **`C:\Program Files\TNCWatcher`** and keeps this PC's own data — settings (`TNCWatcher-Config.json`), the NAS credential and the logs — in **`C:\ProgramData\TNCWatcher`**. Updates replace the program files and never touch the data.
+   - Registers the **TNCWatcher** service with a bundled copy of [NSSM](https://nssm.cc/): **starts at boot** (delayed, so the network/NAS is up first), **auto-restarts** if the script ever exits, plus a scheduled task **`TNCWatcher-3h-Restart`** as a safety net against hangs.
+   - Adds Start Menu shortcuts (*TNCWatcher Monitor*, *Settings*, *Live Log*, *Uninstall*) and an **Apps & Features** entry, and starts the tray monitor.
+   - Starts the service and checks the log for the new version's startup banner.
+3. On a fresh PC the tray opens **Settings** by itself: enter the machine IP, watch folder and (if needed) the NAS credential. Until then the service idles and logs *NOT CONFIGURED*.
+
+Nothing in the installed copy refers back to the project folder, so the project can be moved, renamed, edited or deleted without affecting a running installation. The installer itself contains nothing specific to any PC.
+
+**Upgrading from an older project-folder install** (service running scripts straight out of the project folder): just run the setup. It finds the old service's folder and imports its settings, NAS credential and log history (older logs go to `logs\legacy`), then points the service at the installed copy. Use **Add folder…** (or `/import "<folder>"`) to import from another location. Existing data in ProgramData is never overwritten.
 
 Restarts are safe: any file that hasn't transferred yet stays in the watch folder and is picked up again on startup.
+
+### Updates
+
+In tray **Settings → Update source folder**, choose a folder that holds this project (a clone or a synced copy). Every 30 minutes, and whenever the setting changes, the tray reads `releases\latest.json` there; when it lists a higher version than the installed one, a toast appears and the tray menu offers **Install update vX**. Clicking it copies the setup into a temp folder, checks its SHA-256, and runs it with `/update` (one admin prompt) — the service is stopped, replaced, restarted, and the tray comes back. If the source folder is moved or unreachable, the menu just says so; the installation keeps working.
+
+### Building the installer
+
+Run **`installer\Build-Installer.cmd`** (C# compiler that ships with Windows — no SDK). It compiles the tray app, the STL converter and the setup, and writes:
+
+- `releases\TNCWatcher-Setup-<version>.exe` and `releases\TNCWatcher-Setup.exe` (same file, stable name)
+- `releases\latest.json` — version, file name and SHA-256 that installed trays compare against
+
+The version comes from the **`VERSION`** file. Installed copies only offer an update when that number goes **up**, so bump it to publish a change. `build\` and `releases\` are not committed to git.
+
+### Setup command line
+
+| Command | Effect |
+|---------|--------|
+| `TNCWatcher-Setup.exe` | Interactive install / upgrade |
+| `TNCWatcher-Setup.exe /update` | Unattended upgrade with a progress window (what the tray uses) |
+| `TNCWatcher-Setup.exe /silent` | No UI; exit code 0 = success |
+| `TNCWatcher-Setup.exe /import "<folder>"` | Also import settings/credential/logs from an older install (repeatable) |
+| `TNCWatcher-Setup.exe /uninstall` | Remove service, task, shortcuts and program files; **keeps** `C:\ProgramData\TNCWatcher` |
+| `TNCWatcher-Setup.exe /uninstall /purge` | Also delete settings, credential and logs |
+| `TNCWatcher-Setup.exe /testroot "<folder>"` | Test install into a folder without admin rights (no service/registry) |
+
+Setup writes its own log to `C:\ProgramData\TNCWatcher\logs\setup.log`.
 
 ### If the watch folder is on a NAS
 
 A service running as **LocalSystem** authenticates to the network as the *computer* account, which many NAS boxes reject. Two options:
 
-- **Recommended:** leave the service as LocalSystem and store a NAS login for it — run **`service/Set-NASCredential.cmd`** (see [NAS / Network-Share Authentication](#nas--network-share-authentication)). This is unaffected by Windows password changes.
-- **Alternative:** run the service as your own Windows user — run **`service/Set-TNCWatcherAccount.cmd`**. You must re-run it whenever your Windows password changes, or the service will fail to start.
+- **Recommended:** leave the service as LocalSystem and store a NAS login for it in tray **Settings** (or run `Set-NASCredential.cmd` from `C:\Program Files\TNCWatcher`) — see [NAS / Network-Share Authentication](#nas--network-share-authentication). This is unaffected by Windows password changes.
+- **Alternative:** run the service as your own Windows user — run **`Set-TNCWatcherAccount.cmd`** in `C:\Program Files\TNCWatcher`. You must re-run it whenever your Windows password changes, or the service will fail to start. (Upgrades keep the service account.)
 
-### Management scripts (in `service/`)
+### Helper scripts (installed in `C:\Program Files\TNCWatcher`)
 
 | Script | Purpose |
 |--------|---------|
-| `Install-TNCWatcher-Service.cmd` | Install (or reinstall) the service + 3-hour restart task |
-| `Uninstall-TNCWatcher-Service.cmd` | Remove the service and the restart task |
 | `Set-NASCredential.cmd` | Store/replace the DPAPI-encrypted NAS credential and restart the service |
 | `Set-TNCWatcherAccount.cmd` | Run the service as a specific Windows user instead of LocalSystem |
-| `Build-TrayApp.cmd` | Recompile the tray monitor EXE from source |
+| `Apply-TrayConfig.ps1` | Used by the tray to install settings into the protected data folder |
+| `TNCWatcher-Console.cmd` | Live log viewer (also in the Start Menu) |
 
-All of these self-elevate (UAC) and are safe to re-run.
+All of these self-elevate (UAC) and are safe to re-run. In the project folder they live in `service/`; `service/Build-TrayApp.cmd` and `service/Build-StlPrep.cmd` compile single EXEs into `build\` for development.
 
 ---
 
 ## System Tray Monitor
 
-**`TNCWatcher-Tray.exe`** is a lightweight system-tray app so you can see what the service is doing without opening a terminal. It auto-registers to start at login for the current user (toggle via its menu) and is a single self-contained EXE — no runtime to install.
+**`TNCWatcher-Tray.exe`** is a lightweight system-tray app so you can see what the service is doing without opening a terminal. The installer starts it and sets it to start at login; other users get it the first time they open *TNCWatcher Monitor* from the Start Menu (toggle via its menu). It is a single self-contained EXE — no runtime to install.
 
 - **Status dot** — the tray icon shows service state at a glance: **green** = running, **orange** = starting/paused, **red** = stopped or not installed. Hover for the latest log line.
 - **Desktop toast notifications** pop up in the bottom-right corner on:
@@ -351,11 +388,12 @@ All of these self-elevate (UAC) and are safe to re-run.
   - **Waiting to retry** — the file is *locked* on a reachable control (e.g. the NC program is still in **Running** mode); a reminder repeats every few minutes until it clears.
 
   > These are self-drawn windows, **not** Windows notifications, so they appear even if Settings → System → Notifications is turned off. Preview them any time with `TNCWatcher-Tray.exe --toasttest`.
-- **Settings dialog** (left-click the icon, or right-click → *Settings…*) — edit the watch folder (with a Browse button), machine IP, destination, file filter, retry counts, timeouts, the NAS credential, and the tool-table options (see [Tool Tables](#tool-tables)). *Save & Restart Service* applies everything with a single UAC prompt. Settings are written to `TNCWatcher-Config.json`, which overrides the values in the script.
+- **Settings dialog** (left-click the icon, right-click → *Settings…*, or Start Menu → *TNCWatcher Settings*) — edit the watch folder (with a Browse button), machine IP, destination, file filter, retry counts, timeouts, the NAS credential, the tool-table options (see [Tool Tables](#tool-tables)) and the [update source](#updates). Both *Save & Restart Service* and *Save Only* apply with a single UAC prompt, because the settings live in the protected `C:\ProgramData\TNCWatcher\TNCWatcher-Config.json` (it overrides the values in the script). Settings the dialog doesn't show (e.g. `NcStableSeconds`) are kept when you save.
 - **Last sent file** — the right-click menu shows the most recently transferred file and its timestamp.
+- **Version and updates** — the menu shows the installed version, whether an update is available, and *Check for updates now*.
 - **Quick actions** — open the live log window, open the watch folder, restart the service, or toggle start-with-Windows.
 
-To (re)build the EXE from source after editing `service/TNCWatcher-Tray.cs`, run **`service/Build-TrayApp.cmd`** (uses the C# compiler that ships with Windows — no SDK required).
+The installer builds and ships the EXE; see [Building the installer](#building-the-installer).
 
 ---
 
@@ -383,9 +421,9 @@ On any failure the remote table is left unmodified and the incoming file is move
 
 ## Live Log Console
 
-Double-click **`TNCWatcher-Console.cmd`** to open a colorized, read-only, live-tailing view of the log (`TNCcmd-Watcher.log`) — handy for watching a transfer or seeing why a file is waiting. Open as many as you like on any account; closing the window never affects the service.
+Start Menu → **TNCWatcher Live Log** (or double-click the tray icon) opens a colorized, read-only, live-tailing view of the log (`C:\ProgramData\TNCWatcher\logs\TNCcmd-Watcher.log`) — handy for watching a transfer or seeing why a file is waiting. Open as many as you like on any account; closing the window never affects the service.
 
-> Don't tail the log with a Unix `tail -f` (e.g. from Git Bash) — it can lock the file and cause the watcher's log writes to be silently dropped. The console viewer and tray app open the log in shared mode and are safe. NSSM also mirrors all output to `service/service-console.log` as a fallback.
+> Don't tail the log with a Unix `tail -f` (e.g. from Git Bash) — it can lock the file and cause the watcher's log writes to be silently dropped. The console viewer and tray app open the log in shared mode and are safe. NSSM also mirrors all output to `logs\service-console.log` as a fallback.
 
 ---
 
@@ -393,16 +431,16 @@ Double-click **`TNCWatcher-Console.cmd`** to open a colorized, read-only, live-t
 
 If the watch folder lives on a login-protected network share, store the share's credential once so the service can authenticate itself:
 
-1. Run **`service/Set-NASCredential.cmd`** (self-elevates).
-2. Enter the **NAS account** username/password — the account defined *on the NAS* that can access the share (not necessarily your Windows login).
+1. Enter it in tray **Settings → NAS credential**, or run **`Set-NASCredential.cmd`** from `C:\Program Files\TNCWatcher` (self-elevates).
+2. Use the **NAS account** username/password — the account defined *on the NAS* that can access the share (not necessarily your Windows login).
 
-The credential is encrypted with Windows **DPAPI**, bound to this machine, and saved to `service/nas-credential.bin` with an ACL that only SYSTEM and Administrators can read. At startup the watcher decrypts it and authenticates to the share, so the service can run as LocalSystem and still reach the NAS. Re-run the script only if the **NAS** account's password changes — your Windows password is never involved.
+The credential is encrypted with Windows **DPAPI**, bound to this machine, and saved to `C:\ProgramData\TNCWatcher\nas-credential.bin` with an ACL that only SYSTEM and Administrators can read. Because it is machine-bound, it cannot be copied to another PC — enter it again there. At startup the watcher decrypts it and authenticates to the share, so the service can run as LocalSystem and still reach the NAS. Re-run the script only if the **NAS** account's password changes — your Windows password is never involved.
 
 ---
 
 ## Using Task Scheduler
 
-A lighter-weight alternative to the [Windows service](#running-as-a-windows-service-recommended-for-24-7) if you'd rather not install one. Note this runs only when a user is logged in and does not include the auto-restart/self-healing behavior of the service.
+A lighter-weight alternative to the [Windows service](#installing-windows-service--tray-monitor) if you'd rather not install one. Note this runs only when a user is logged in and does not include the auto-restart/self-healing behavior of the service.
 
 1. Open Task Scheduler
 2. Create Basic Task

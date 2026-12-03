@@ -8,7 +8,13 @@
 #>
 
 $ServiceName = "TNCWatcher"
-$LogFile     = Join-Path $PSScriptRoot "TNCcmd-Watcher.log"
+# Installed copies (version.json beside this script) log to %ProgramData%;
+# a copy run from the project folder logs next to the watcher script.
+$LogFile = if (Test-Path (Join-Path $PSScriptRoot "version.json")) {
+    Join-Path $env:ProgramData "TNCWatcher\logs\TNCcmd-Watcher.log"
+} else {
+    Join-Path $PSScriptRoot "TNCcmd-Watcher.log"
+}
 
 $Host.UI.RawUI.WindowTitle = "TNCWatcher Live Console (read-only viewer)"
 

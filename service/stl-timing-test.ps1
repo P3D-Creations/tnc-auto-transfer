@@ -8,17 +8,18 @@
 # and that the bundle also deletes the parent-level stray ON THE CONTROL.
 # Network stubbed.
 $ErrorActionPreference='Stop'; $SD=$PSScriptRoot
-Set-Location 'N:/Electronics and Software Projects/tnc-auto-transfer'
+Set-Location (Split-Path -Parent $SD)
 $src = Get-Content 'TNCcmd-FolderWatcher.ps1' -Raw
 $src = $src.Substring(0,$src.IndexOf('# MAIN SCRIPT'))
 $src = $src -replace '(?m)^\$WatchFolder\s*=\s*".*"', ('$WatchFolder = "'+(Join-Path $SD 'watch5')+'"')
+$src = $src -replace '(?m)^\$MachineIP\s*=\s*".*"', '$MachineIP = "127.0.0.1"'
 $src = $src -replace '(?m)^\$LogFile\s*=\s*".*"','$LogFile = "$env:TEMP\timing.log"'
 $src = $src -replace '(?m)^\$EnableLogging\s*=\s*\$true','$EnableLogging = $false'
 $src = $src -replace 'TNCWatcher-Config.json', 'TNCWatcher-Config.HARNESS-IGNORED.json'
 $src = $src -replace '(?m)^\$NcSettleDelaySeconds\s*=\s*\d+', '$NcSettleDelaySeconds = 3'
 $src = $src -replace '(?m)^\$NcStableSeconds\s*=\s*\d+', '$NcStableSeconds = 2'
 Invoke-Expression $src
-$StlPrepExe = 'N:/Electronics and Software Projects/tnc-auto-transfer/TNCWatcher-StlPrep.exe'
+$StlPrepExe = (Join-Path (Split-Path -Parent $SD) 'build\TNCWatcher-StlPrep.exe')
 function Send-FileToMachine { param($SourceFile,$DestinationPath,$Attempt=1)
   $script:Sent += "$DestinationPath\$([IO.Path]::GetFileName($SourceFile))"
   Write-Host "    [SEND] $DestinationPath\$([IO.Path]::GetFileName($SourceFile))" -ForegroundColor Cyan
@@ -34,7 +35,7 @@ $w=Join-Path $SD 'watch5'; Remove-Item $w -Recurse -Force -ErrorAction SilentlyC
 $parent=Join-Path $w 'Archer\Prop Hub'; $sub=Join-Path $parent 'Prop Hub Roughing'
 New-Item -ItemType Directory -Path $parent -Force | Out-Null
 $WatchFolder=$w; Initialize-WatchFolder
-$bundle='N:\Electronics and Software Projects\tnc-auto-transfer\Reference Docs\STL Export\STL Export Test'
+$bundle=(Join-Path (Split-Path -Parent $SD) 'Reference Docs\STL Export\STL Export Test')
 Set-Content (Join-Path $parent 'Prop Hub Roughing.h') "BEGIN PGM MM"
 
 # post: keep WRITING the parent file for 6s, mkdir the subfolder at 7s,

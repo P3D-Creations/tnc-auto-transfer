@@ -1,7 +1,7 @@
 import struct, math, os, subprocess, json, sys
 
 D = os.path.dirname(os.path.abspath(__file__))
-EXE = r"N:\Electronics and Software Projects\tnc-auto-transfer\TNCWatcher-StlPrep.exe"
+EXE = os.path.join(os.path.dirname(D), "build", "TNCWatcher-StlPrep.exe")
 
 def write_binary_stl(path, tris):
     with open(path, "wb") as f:
